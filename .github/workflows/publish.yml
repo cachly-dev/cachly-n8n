@@ -1,0 +1,51 @@
+# Publishes @cachly-dev/n8n-nodes-cachly to npm with a provenance statement.
+# This file is maintained in the cachly monorepo and mirrored here.
+# npm trusted publishing: repository cachly-dev/cachly-n8n, workflow publish.yml.
+name: Publish to npm
+
+on:
+  push:
+    branches: [main]
+    paths: ['package.json']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Require an npm with trusted publishing
+        run: |
+          if ! node -e 'const [a,b,c]=process.argv[1].split(".").map(Number);process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$(npm --version)"; then
+            npm install -g npm@11
+          fi
+      - run: npm ci --ignore-scripts --legacy-peer-deps
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      - name: Is this version already on npm?
+        id: version
+        run: |
+          N=$(node -p "require('./package.json').name"); V=$(node -p "require('./package.json').version")
+          if npm view "$N@$V" version >/dev/null 2>&1; then
+            echo "$N@$V is already published."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish with provenance
+        if: steps.version.outputs.skip == 'false'
+        env:
+          RELEASE_MODE: 'true'
+        run: npm publish --provenance --access public

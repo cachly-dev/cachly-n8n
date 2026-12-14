@@ -1,0 +1,67 @@
+{
+  "name": "@cachly-dev/n8n-nodes-cachly",
+  "version": "0.2.3",
+  "description": "n8n community nodes for the cachly AI Brain: store lessons and recall them (also as a tool for AI agents), a memory for the AI Agent node, and a trigger for new lessons.",
+  "license": "MIT",
+  "homepage": "https://cachly.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cachly-dev/cachly-n8n.git"
+  },
+  "keywords": [
+    "n8n-community-node-package",
+    "cachly",
+    "ai-memory",
+    "agent-memory",
+    "n8n",
+    "team-memory",
+    "mcp",
+    "eu",
+    "gdpr"
+  ],
+  "author": {
+    "name": "Heinrich Neb",
+    "email": "heinrich.neb89@gmail.com"
+  },
+  "scripts": {
+    "build": "n8n-node build",
+    "build:watch": "tsc --watch",
+    "dev": "n8n-node dev",
+    "lint": "n8n-node lint",
+    "lint:fix": "n8n-node lint --fix",
+    "test": "vitest run",
+    "prepublishOnly": "n8n-node prerelease"
+  },
+  "files": [
+    "dist"
+  ],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "strict": true,
+    "credentials": [
+      "dist/credentials/CachlyApi.credentials.js"
+    ],
+    "nodes": [
+      "dist/nodes/Cachly/Cachly.node.js",
+      "dist/nodes/CachlyMemory/CachlyMemory.node.js",
+      "dist/nodes/CachlyTrigger/CachlyTrigger.node.js"
+    ],
+    "aiNodeSdkVersion": 1
+  },
+  "devDependencies": {
+    "@n8n/ai-node-sdk": "0.38.4",
+    "@n8n/node-cli": "^0.57.4",
+    "@types/node": "^22.0.0",
+    "eslint": "9.32.0",
+    "prettier": "3.6.2",
+    "typescript": "5.9.2",
+    "vitest": "^3.2.4"
+  },
+  "peerDependencies": {
+    "n8n-workflow": "*",
+    "@n8n/ai-node-sdk": "*"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
