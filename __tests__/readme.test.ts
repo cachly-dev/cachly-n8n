@@ -49,6 +49,13 @@ describe('README', () => {
 		expect(readme).toContain('## When something fails');
 	});
 
+	it('names every sentence the nodes can show, so a search in the README finds it', () => {
+		const table = readme.slice(readme.indexOf('## When something fails'));
+		for (const words of ['limit of the free plan', 'the Brain is not running', 'did not answer in time', 'not reachable', 'ECONNREFUSED']) {
+			expect(table).toContain(words);
+		}
+	});
+
 	it('has no long dashes', () => {
 		expect(readme).not.toMatch(/[–—]/);
 	});

@@ -2,12 +2,16 @@
 // The errors are built the way n8n builds them (NodeApiError around an HTTP failure).
 
 import { describe, expect, it, vi } from 'vitest';
-import { NodeApiError } from 'n8n-workflow';
-import type { IExecuteFunctions, IPollFunctions, INode, JsonObject } from 'n8n-workflow';
+import { NodeApiError, NodeOperationError } from 'n8n-workflow';
+import type { IExecuteFunctions, IPollFunctions, INode, ISupplyDataFunctions, JsonObject } from 'n8n-workflow';
+
+vi.mock('@n8n/ai-node-sdk', () => ({ supplyMemory: (_context: unknown, memory: unknown) => ({ response: memory }) }));
 
 import { CachlyApi } from '../credentials/CachlyApi.credentials';
 import { Cachly } from '../nodes/Cachly/Cachly.node';
 import { explainError } from '../nodes/Cachly/errors';
+import { buildMemoryListRequest, buildRequest, TIMEOUT_MS } from '../nodes/Cachly/request';
+import { CachlyMemory } from '../nodes/CachlyMemory/CachlyMemory.node';
 import { CachlyTrigger } from '../nodes/CachlyTrigger/CachlyTrigger.node';
 
 const node = { name: 'Cachly', type: 'x', typeVersion: 1, parameters: {}, id: '1', position: [0, 0] } as unknown as INode;
@@ -34,6 +38,11 @@ describe('explainError', () => {
 		[429, { reason: 'too_many_failures' }, /paused/, /few minutes/],
 		[429, { error: 'monthly recall limit reached' }, /limit reached/, /monthly recall limit/],
 		[503, {}, /HTTP 503/, /Try again/],
+		// The free plan ends at a number of lessons. That is no ended key, and a new key would not help.
+		[402, { code: 'free_lesson_limit', error: 'Free limit reached: 50 of 50 active lessons.' }, /limit of the free plan/, /50 of 50.*https:\/\/cachly\.dev\/pricing/],
+		[429, { error: 'rate limit exceeded', upgrade: 'https://cachly.dev/pricing' }, /limit reached/, /https:\/\/cachly\.dev\/pricing/],
+		[429, { code: 'free_lesson_limit_busy', error: 'Nothing was written; retry in a moment.' }, /did not store/, /retry in a moment/],
+		[409, { error: 'instance not running' }, /Brain is not running/, /Start it at https:\/\/cachly\.dev\/instances/],
 	];
 
 	for (const [status, data, message, description] of cases) {
@@ -50,6 +59,30 @@ describe('explainError', () => {
 		const problem = explainError(Object.assign(new Error('getaddrinfo ENOTFOUND api.example'), { code: 'ENOTFOUND' }));
 		expect(problem?.message).toMatch(/not reachable/);
 		expect(problem?.description).toMatch(/API URL/);
+	});
+
+	it('names the price list once, and only for a limit of the plan', () => {
+		const text = (data: Record<string, unknown>, status = 402) => explainError(n8nError(status, data))?.description ?? '';
+		const own = 'Upgrade at https://cachly.dev/pricing or archive a lesson.';
+		expect(text({ code: 'free_lesson_limit', error: own })).toBe(own);
+		expect(text({ error: 'too many requests' }, 429)).not.toMatch(/pricing/);
+	});
+
+	it('keeps the raw code out of the first sentence, n8n would replace the whole sentence', () => {
+		for (const code of ['ENOTFOUND', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT']) {
+			const problem = explainError(Object.assign(new Error(code), { code }));
+			expect(problem?.message).not.toContain(code);
+			expect(problem?.description).toContain(code);
+			// What the person sees in the end, after n8n went over it.
+			const shown = new NodeOperationError(node, problem!.message, { description: problem!.description });
+			expect(shown.message).toBe(problem!.message);
+		}
+	});
+
+	it('tells a time limit apart from an address that cannot be reached', () => {
+		const late = explainError(Object.assign(new Error('timeout of 20000ms exceeded'), { code: 'ECONNABORTED' }));
+		expect(late?.message).toMatch(/did not answer in time/);
+		expect(late?.description).toMatch(/again.*https:\/\/cachly\.dev\/status/);
 	});
 
 	it('leaves other errors alone', () => {
@@ -97,5 +130,70 @@ describe('the nodes use the explanation', () => {
 		expect(byCode[403]).toMatch(/Instance ID/);
 		expect(byCode[404]).toMatch(/Instance ID/);
 		expect(byCode[400]).toMatch(/Instance ID/);
+	});
+
+	it('the credential test has a sentence with an address for every refusal, not the bare status text of n8n', () => {
+		const rules = new CachlyApi().test.rules ?? [];
+		const byCode = Object.fromEntries(
+			rules.map((r) => [(r.properties as { value: number }).value, r.properties.message]),
+		);
+		for (const code of [400, 401, 403, 404, 429, 500, 502, 503, 504]) {
+			expect(byCode[code], `HTTP ${code}`).toMatch(/https:\/\/cachly\.dev\/\w+/);
+		}
+		// A broken server says nothing about the key.
+		expect(byCode[500]).toMatch(/Your key may be fine/);
+		expect(byCode[500]).not.toMatch(/did not accept/);
+	});
+
+	it('the credential form explains the bare network codes, because no rule can', () => {
+		const field = new CachlyApi().properties.find((p) => p.name === 'apiUrl');
+		for (const code of ['ECONNREFUSED', 'ENOTFOUND', 'ECONNABORTED']) expect(field?.hint).toContain(code);
+	});
+});
+
+describe('no request hangs for the five minutes n8n allows', () => {
+	it('every request and the credential test end by themselves', () => {
+		const brain = { instanceId: 'i' };
+		for (const operation of ['learn', 'recall', 'remember'] as const) {
+			expect(buildRequest(operation, brain, {}).timeout).toBe(TIMEOUT_MS);
+		}
+		expect(buildMemoryListRequest(brain).timeout).toBe(TIMEOUT_MS);
+		expect(TIMEOUT_MS).toBeLessThanOrEqual(20_000);
+		expect(new CachlyApi().test.request.timeout).toBeLessThanOrEqual(20_000);
+	});
+});
+
+describe('Cachly Memory shows a failure where the workflow is built', () => {
+	const supply = async (extra: Record<string, unknown>) => {
+		const warn = vi.fn();
+		const ctx = {
+			getNodeParameter: (name: string, _i: number, fallback?: unknown) => (name === 'recallQuery' ? 'jwt' : fallback),
+			getCredentials: async () => ({ instanceId: 'i', apiKey: 'cky_test' }),
+			getNode: () => node,
+			getWorkflow: () => ({ id: 'wf' }),
+			logger: { warn },
+			helpers: { httpRequestWithAuthentication: vi.fn().mockRejectedValue(n8nError(401, { reason: 'revoked' })) },
+			...extra,
+		} as unknown as ISupplyDataFunctions;
+		const memory = (await new CachlyMemory().supplyData.call(ctx, 0)).response as { loadMessages(): Promise<unknown[]> };
+		return { lessons: await memory.loadMessages(), warn };
+	};
+
+	it('as a warning below the output, with the next step', async () => {
+		const addExecutionHints = vi.fn();
+		const { lessons, warn } = await supply({ addExecutionHints });
+		expect(lessons).toEqual([]);
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(addExecutionHints).toHaveBeenCalledWith({
+			message: expect.stringMatching(/API key was removed.*https:\/\/cachly\.dev\/setup-ai/),
+			type: 'warning',
+			location: 'outputPane',
+		});
+	});
+
+	it('and only in the log on an n8n that has no such warnings', async () => {
+		const { lessons, warn } = await supply({});
+		expect(lessons).toEqual([]);
+		expect(warn).toHaveBeenCalledTimes(1);
 	});
 });

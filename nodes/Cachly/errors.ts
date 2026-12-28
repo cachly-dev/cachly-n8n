@@ -22,6 +22,12 @@ const KEY_PROBLEMS: Record<string, string> = {
 };
 
 const NETWORK_CODES = ['ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNABORTED'];
+/** Our own time limit (request.ts) arrives as ECONNABORTED. */
+const TIMEOUT_CODES = ['ETIMEDOUT', 'ECONNABORTED'];
+
+const PRICING = 'https://cachly.dev/pricing';
+/** The text of the API, plus the price list when the text does not name it yet. */
+const withPricing = (text: string): string => (text.includes(PRICING) ? text : `${text} See ${PRICING}`.trim());
 
 type Loose = Record<string, unknown> | undefined;
 
@@ -57,14 +63,24 @@ export function explainError(error: unknown): CachlyProblem | undefined {
 	const reason = typeof data?.reason === 'string' ? data.reason : '';
 	const text = typeof data?.error === 'string' ? data.error : '';
 
+	// The code stands in the description: n8n replaces a message that holds one with its own sentence.
+	if (TIMEOUT_CODES.includes(code)) {
+		return {
+			message: 'cachly did not answer in time',
+			description: `Run the workflow again in a minute (${code}). Status: https://cachly.dev/status`,
+		};
+	}
 	if (code) {
 		return {
-			message: `cachly: the API is not reachable (${code})`,
-			description: 'Check the API URL in the "Cachly API" credential and the network of your n8n server.',
+			message: 'cachly: the API is not reachable',
+			description: `Check the API URL in the "Cachly API" credential and the network of your n8n server (${code}).`,
 		};
 	}
 	if (status === 401) {
 		return { message: KEY_PROBLEMS[reason] ?? 'cachly did not accept the API key', description: NEW_KEY };
+	}
+	if (status === 402 && data?.code === 'free_lesson_limit') {
+		return { message: 'cachly: the limit of the free plan is reached', description: withPricing(text) };
 	}
 	if (status === 402) {
 		return {
@@ -88,6 +104,12 @@ export function explainError(error: unknown): CachlyProblem | undefined {
 			description: `It is a UUID like 8e03addd-a2d9-406e-bcbb-d6d8c938a3d0. ${CHECK_ID}`,
 		};
 	}
+	if (status === 409 && /not running/i.test(text)) {
+		return {
+			message: 'cachly: the Brain is not running',
+			description: 'Start it at https://cachly.dev/instances, then run the workflow again.',
+		};
+	}
 	if (status === 409) return { message: 'cachly did not store the lesson', description: text };
 	if (status === 429) {
 		if (reason === 'too_many_failures') {
@@ -96,7 +118,10 @@ export function explainError(error: unknown): CachlyProblem | undefined {
 				description: 'Wait a few minutes, then use a valid key.',
 			};
 		}
-		return { message: 'cachly: limit reached', description: text || 'Try again later.' };
+		if (data?.code === 'free_lesson_limit_busy') return { message: 'cachly did not store the lesson', description: text };
+		// Only a limit of the plan names an address to upgrade. A plain "too many requests" does not.
+		const next = text || 'Try again later.';
+		return { message: 'cachly: limit reached', description: data?.upgrade ? withPricing(next) : next };
 	}
 	if (status >= 500) {
 		return { message: `cachly: the server had a problem (HTTP ${status})`, description: 'Try again in a minute.' };

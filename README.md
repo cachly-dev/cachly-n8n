@@ -134,7 +134,7 @@ Limits:
 - The chat history lives in the n8n process: it is gone after a restart and is not shared between workers in queue mode (same as n8n's own Simple Memory). At most 100 messages per session and 500 sessions.
 - Learn mode is off by default. When on, every run adds one lesson to the brain.
 - It looks in the lessons of every project. For one project only, give the agent the node Cachly as a tool with **Project** set.
-- If the API fails (for example the quota is used up), a warning goes to the n8n log and the agent answers without lessons.
+- If the API fails (for example the quota is used up), the agent answers without lessons. The node shows a warning, and the n8n log has it too.
 
 **Memory or tool?** Use Cachly Memory when the agent should always see matching lessons without asking. Use the node Cachly as a tool when the agent should decide itself when to look up or store something.
 
@@ -161,16 +161,18 @@ Tested in a real n8n 2.49.9 run against a test brain.
 | this API key belongs to a different Brain / Brain not found | Check the Instance ID in the credential ([cachly.dev/instances](https://cachly.dev/instances)) |
 | the access of this key has ended | Reading still works. Create a new key to write again |
 | this API key can only read | Use a key with write access |
-| limit reached | Your plan limit is used up, see [cachly.dev/pricing](https://cachly.dev/pricing) |
-| the API is not reachable | Check the API URL in the credential and the network of your n8n server |
+| the limit of the free plan is reached / limit reached | See the plans at [cachly.dev/pricing](https://cachly.dev/pricing). Existing lessons stay readable |
+| the Brain is not running | Start it at [cachly.dev/instances](https://cachly.dev/instances), then run the workflow again |
+| cachly did not answer in time | A request gives up after 20 seconds. Run the workflow again in a minute ([status](https://cachly.dev/status)) |
+| the API is not reachable, or the credential test shows ECONNREFUSED, ENOTFOUND or ECONNABORTED | Check the API URL in the credential and the network of your n8n server |
 | The AI Agent does not offer Cachly as a tool | Start n8n with `N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE=true` |
 | Cachly Memory needs n8n 2.16 or newer | Update n8n, or use the node Cachly |
-| The agent answers without lessons | Look for lines starting with `Cachly Memory:` in the n8n log, they name the reason |
+| The agent answers without lessons | The Cachly Memory node shows a warning below its output, on newer n8n versions. The n8n log has the same line, it starts with `Cachly Memory:` |
 
 ## Development
 
 ```
-npm install --ignore-scripts   # n8n-workflow pulls a native module that is not needed here
+npm ci --ignore-scripts   # n8n-workflow pulls a native module that is not needed here
 npm test
 npm run lint
 npm run build

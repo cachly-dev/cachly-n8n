@@ -8,6 +8,9 @@ export interface CachlyCredentials {
 	apiUrl?: string;
 }
 
+/** Without a limit of its own a request may hang for five minutes, the default of n8n. */
+export const TIMEOUT_MS = 20_000;
+
 /** Splits a comma separated list into trimmed, non-empty entries. */
 export function splitList(value: string): string[] {
 	return value
@@ -38,6 +41,7 @@ export function buildRequest(
 		headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
 		body,
 		json: true,
+		timeout: TIMEOUT_MS,
 	};
 }
 
@@ -55,5 +59,6 @@ export function buildMemoryListRequest(
 		qs: { alle: '1' },
 		headers: { Accept: 'application/json' },
 		json: true,
+		timeout: TIMEOUT_MS,
 	};
 }

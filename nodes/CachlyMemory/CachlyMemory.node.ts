@@ -137,7 +137,12 @@ export class CachlyMemory implements INodeType {
 				topicPrefix: String(this.getNodeParameter('topicPrefix', itemIndex, 'n8n:agent')),
 			},
 			history,
-			(message) => this.logger.warn(message),
+			(message) => {
+				this.logger.warn(message);
+				// The log belongs to the server. Whoever builds the workflow sees this line below the output.
+				// n8n renders a hint as HTML, and older versions have none.
+				this.addExecutionHints?.({ message: message.replace(/[<>]/g, ''), type: 'warning', location: 'outputPane' });
+			},
 		);
 
 		return supplyMemory(this, memory);
