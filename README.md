@@ -88,11 +88,29 @@ The second node returns the lesson in `top_lessons`.
 
 Fields:
 
-- **Learn**: `topic`, `outcome` (success, partial, failure), `what_worked` (required unless the outcome is failure), optional `what_failed`, `context`, `severity`, `tags`, `commands`, `file_paths`, `author`. Put the key fact first in `what_worked`: only the first characters appear in briefings.
-- **Recall**: `query` (words), `limit` (1 to 25, API default 8). The REST endpoint filters by words. It does not run the semantic search of the MCP tool `smart_recall`. Each recall counts against the monthly recall quota of your plan.
+- **Learn**: `topic`, `outcome` (success, partial, failure), `what_worked` (required unless the outcome is failure), optional `what_failed`, `context`, `severity`, `tags`, `commands`, `file_paths`, `author`, `project`. Put the key fact first in `what_worked`: only the first characters appear in briefings.
+- **Recall**: `query` (words), `limit` (1 to 25, API default 8), optional `project`. The REST endpoint filters by words. It does not run the semantic search of the MCP tool `smart_recall`. Each recall counts against the monthly recall quota of your plan.
 - **Remember Context**: `key`, `content` (cut after 4096 characters), `ttl` in seconds (default 86400, values above 7 days fall back to 24 hours). The note is stored as `cachly:ctx:wip:<key>`. The REST endpoint always uses the category `wip`; the MCP tool allows other categories.
 
 The API redacts secrets in lessons sent to `/learn` and flags suspicious instructions.
+
+### One Brain, several projects
+
+A workflow has no project folder, so by default **Recall** returns lessons of every project and **Learn** stores a lesson that shows everywhere. Give the node the Git address you clone from (`https://github.com/acme/shop-api`) to change that:
+
+- **Recall** then leaves out lessons that were learned in another Git project, as your AI editors do. Lessons without a project, and lessons learned in several projects, still show. So does another project that your query names. The answer gets a field `kept_out` with the number per project, only if something was left out.
+- **Learn** (Additional Fields, Project) stores where the lesson comes from. Your AI editors then leave it out in other projects.
+
+### What you see
+
+After a run the output panel shows one line, for example:
+
+```
+cachly: brought back 3 lessons (docker:layer-cache +2) · 2 of other projects kept out (billing 2)
+cachly: saved 1 lesson (docker:layer-cache) · project shop-api
+```
+
+It counts the whole run. The line is a hint for you, the output items do not change. A run that finds nothing shows no line, unless only lessons of other projects matched: then it says so.
 
 ## Cachly Memory (memory for the AI Agent)
 
@@ -115,6 +133,7 @@ Limits:
 - Each agent answer with a question costs 1 recall of the recall quota of your plan.
 - The chat history lives in the n8n process: it is gone after a restart and is not shared between workers in queue mode (same as n8n's own Simple Memory). At most 100 messages per session and 500 sessions.
 - Learn mode is off by default. When on, every run adds one lesson to the brain.
+- It looks in the lessons of every project. For one project only, give the agent the node Cachly as a tool with **Project** set.
 - If the API fails (for example the quota is used up), a warning goes to the n8n log and the agent answers without lessons.
 
 **Memory or tool?** Use Cachly Memory when the agent should always see matching lessons without asking. Use the node Cachly as a tool when the agent should decide itself when to look up or store something.
@@ -128,6 +147,7 @@ Starts a workflow when a new lesson appears in the brain. The node checks on the
 - The first check reports nothing. It only notes where the brain stands.
 - Filters: topic prefix and tag. A filter never holds back the position, so filtered-out lessons are not reported later.
 - A test run (Execute step) shows the newest lesson.
+- A lesson learned in a Git project carries it in `projekt.name`. Put an IF node behind the trigger to react to one project only.
 - From 3000 listed lessons on, the node stops with an error, because new lessons could be cut off from the list.
 - It polls. It is not an instant trigger: the API does not push new lessons.
 

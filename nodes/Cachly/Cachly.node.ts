@@ -8,8 +8,14 @@ import type {
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
 import { explainError } from './errors';
+import { otherProjects, projectFromGitUrl } from './project';
+import type { Project } from './project';
+import { RunReceipt } from './receipt';
 import { buildRequest, splitList } from './request';
 import type { CachlyCredentials, CachlyOperation } from './request';
+
+/** The most lessons the API returns for one recall. */
+const RECALL_MAX = 25;
 
 export class Cachly implements INodeType {
 	description: INodeTypeDescription = {
@@ -134,6 +140,15 @@ export class Cachly implements INodeType {
 						description: 'Comma-separated list of files the lesson is about',
 					},
 					{
+						displayName: 'Project',
+						name: 'project',
+						type: 'string',
+						default: '',
+						placeholder: 'https://github.com/acme/shop-api',
+						description:
+							'Git address of the project the lesson comes from. AI editors then show the lesson only in this project. Empty: it shows in every project.',
+					},
+					{
 						displayName: 'Severity',
 						name: 'severity',
 						type: 'options',
@@ -193,6 +208,16 @@ export class Cachly implements INodeType {
 					'Whether to return each lesson as its own item instead of one item with the whole answer',
 				displayOptions: { show: { operation: ['recall'] } },
 			},
+			{
+				displayName: 'Project',
+				name: 'project',
+				type: 'string',
+				default: '',
+				placeholder: 'https://github.com/acme/shop-api',
+				description:
+					'Git address of the project this workflow works for. Lessons learned in another project are left out. Empty: lessons of every project.',
+				displayOptions: { show: { operation: ['recall'] } },
+			},
 
 			// Remember context
 			{
@@ -232,6 +257,7 @@ export class Cachly implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
+		const receipt = new RunReceipt();
 
 		for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
 			try {
@@ -241,7 +267,25 @@ export class Cachly implements INodeType {
 					itemIndex,
 				)) as unknown as CachlyCredentials;
 
+				const extra =
+					operation === 'learn' ? (this.getNodeParameter('learnFields', itemIndex, {}) as IDataObject) : {};
+				// An expression can also yield nothing.
+				const gitUrl = String(
+					(operation === 'recall' ? this.getNodeParameter('project', itemIndex, '') : extra.project) ?? '',
+				);
+				let project: Project | undefined;
+				if (gitUrl.trim() !== '') {
+					project = projectFromGitUrl(gitUrl);
+					if (!project) {
+						throw new NodeOperationError(this.getNode(), '"Project" is not a Git address', {
+							itemIndex,
+							description: 'Use the address you clone from, for example https://github.com/acme/shop-api',
+						});
+					}
+				}
+
 				let body: IDataObject;
+				let maxLessons = 0;
 				if (operation === 'learn') {
 					const outcome = this.getNodeParameter('outcome', itemIndex) as string;
 					const whatWorked = this.getNodeParameter('whatWorked', itemIndex, '') as string;
@@ -252,7 +296,6 @@ export class Cachly implements INodeType {
 							{ itemIndex },
 						);
 					}
-					const extra = this.getNodeParameter('learnFields', itemIndex, {}) as IDataObject;
 					body = {
 						topic: this.getNodeParameter('topic', itemIndex) as string,
 						outcome,
@@ -266,10 +309,14 @@ export class Cachly implements INodeType {
 					if (extra.tags) body.tags = splitList(extra.tags as string);
 					if (extra.commands) body.commands = splitList(extra.commands as string);
 					if (extra.filePaths) body.file_paths = splitList(extra.filePaths as string);
+					if (project) body.projekt = { ...project };
 				} else if (operation === 'recall') {
+					const limit = this.getNodeParameter('maxLessons', itemIndex, 8) as number;
+					maxLessons = Math.max(1, Number(limit) || 8);
 					body = {
 						query: this.getNodeParameter('query', itemIndex) as string,
-						limit: this.getNodeParameter('maxLessons', itemIndex, 8) as number,
+						// With a project some lessons drop out below, and the next ones move up.
+						limit: project ? RECALL_MAX : limit,
 						source: 'n8n',
 					};
 				} else {
@@ -286,12 +333,36 @@ export class Cachly implements INodeType {
 					buildRequest(operation, credentials, body),
 				)) as IDataObject;
 
-				if (operation === 'recall' && this.getNodeParameter('splitLessons', itemIndex, false)) {
-					const lessons = (response.top_lessons as IDataObject[] | null) ?? [];
-					for (const lesson of lessons) {
-						returnData.push({ json: lesson, pairedItem: { item: itemIndex } });
+				if (operation === 'recall') {
+					const found = Array.isArray(response?.top_lessons) ? (response.top_lessons as IDataObject[]) : [];
+					const other = otherProjects(found, project, body.query as string);
+					let lessons = found;
+					let answer = response;
+					if (project) {
+						lessons = found.filter((_, i) => other[i] === undefined).slice(0, maxLessons);
+						answer = { ...response, top_lessons: lessons };
+						// What would have been in this list without the project.
+						const keptOut = new Map<string, number>();
+						other.slice(0, maxLessons).forEach((name, i) => {
+							if (name === undefined) return;
+							keptOut.set(name, (keptOut.get(name) ?? 0) + 1);
+							receipt.leftOut(name, String(found[i].topic ?? ''));
+						});
+						if (keptOut.size > 0) answer.kept_out = Object.fromEntries(keptOut);
+					}
+					for (const lesson of lessons) receipt.recalled(String(lesson.topic ?? ''));
+
+					if (this.getNodeParameter('splitLessons', itemIndex, false)) {
+						for (const lesson of lessons) {
+							returnData.push({ json: lesson, pairedItem: { item: itemIndex } });
+						}
+					} else {
+						returnData.push({ json: answer, pairedItem: { item: itemIndex } });
 					}
 				} else {
+					if (operation === 'learn') {
+						receipt.learned(String(response?.topic ?? body.topic), project?.name, response?.proposed === true);
+					}
 					returnData.push({ json: response, pairedItem: { item: itemIndex } });
 				}
 			} catch (error) {
@@ -315,6 +386,10 @@ export class Cachly implements INodeType {
 			}
 		}
 
+		// Older n8n versions have no hints; the run works without them.
+		for (const message of receipt.lines()) {
+			this.addExecutionHints?.({ message, type: 'info', location: 'outputPane' });
+		}
 		return [returnData];
 	}
 }
